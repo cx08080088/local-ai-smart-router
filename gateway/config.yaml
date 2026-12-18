@@ -1,0 +1,32 @@
+# litellm 网关配置 —— 双模型智能分流
+# 部署前改两处: BIG_MODEL_API_BASE / FAST_MODEL_API_BASE 指向你的两台推理服务
+#   .env 示例:
+#     BIG_MODEL_API_BASE=http://192.168.1.100:18080/v1
+#     FAST_MODEL_API_BASE=http://192.168.1.101:8103/v1
+#     LITELLM_MASTER_KEY=sk-your-own-secret
+
+model_list:
+  - model_name: main-model
+    litellm_params:
+      model: openai/main-model
+      api_base: os.environ/BIG_MODEL_API_BASE
+      api_key: os.environ/BIG_MODEL_API_KEY
+  - model_name: main-model-full
+    litellm_params:
+      model: openai/main-model
+      api_base: os.environ/BIG_MODEL_API_BASE
+      api_key: os.environ/BIG_MODEL_API_KEY
+  - model_name: fast-model
+    litellm_params:
+      model: openai/qwen3-1.7b
+      api_base: os.environ/FAST_MODEL_API_BASE
+      api_key: placeholder-not-used
+
+litellm_settings:
+  num_retries: 2
+  request_timeout: 600
+  # 关键: 自定义分流 hook (main-stable 镜像不支持 custom_callback_path, 必须用 模块.实例 形式)
+  callbacks: router_hook.my_custom_handler
+
+general_settings:
+  master_key: os.environ/LITELLM_MASTER_KEY

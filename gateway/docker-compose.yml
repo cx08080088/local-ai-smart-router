@@ -1,0 +1,18 @@
+services:
+  litellm:
+    image: ghcr.io/berriai/litellm:main-stable
+    container_name: smart-router-gw
+    restart: unless-stopped
+    ports:
+      - "4000:4000"
+    environment:
+      LITELLM_MASTER_KEY: ${LITELLM_MASTER_KEY:?set in .env}
+      BIG_MODEL_API_BASE: ${BIG_MODEL_API_BASE:?set in .env}
+      BIG_MODEL_API_KEY: ${BIG_MODEL_API_KEY:-placeholder-not-used}
+      FAST_MODEL_API_BASE: ${FAST_MODEL_API_BASE:?set in .env}
+      # hook 分流模块的 import 路径
+      PYTHONPATH: /app/hooks
+    volumes:
+      - ./config.yaml:/app/config.yaml:ro
+      - ./hooks:/app/hooks:ro
+    command: ["--config", "/app/config.yaml", "--port", "4000"]

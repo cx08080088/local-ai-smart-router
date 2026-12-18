@@ -1,0 +1,106 @@
+# 吃灰显卡打工记 — 本地大模型双机智能分流
+
+> 一张吃灰的 GTX 1060，给本地大模型当"前台"：简单题它秒答，难题才交给主力模型。
+> **简单题快 3.6 倍，首字延迟快 40 倍，全程零 API 费用。**
+
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+![Python](https://img.shields.io/badge/python-3.10+-blue)
+![litellm](https://img.shields.io/badge/gateway-litellm-green)
+
+## 📊 实测数据（生产环境，非实验室理想值）
+
+| 指标 | 改造前（全走大模型） | 改造后（智能分流） | 提升 |
+|---|---|---|---|
+| 简单题平均耗时 | 6.57s | **1.82s** | **3.6×** |
+| 首字延迟（TTFT） | 1.7s | **0.04s** | **40×** |
+| 投机解码（JSON 复写场景） | 34.2 tok/s | **50.7 tok/s** | **+48%** |
+| 分流判题开销 | — | **55-70ms** | 可忽略 |
+| API 费用 | — | **¥0** | 本地全栈 |
+
+## 🏗️ 架构
+
+```mermaid
+flowchart LR
+    A[客户端<br/>统一模型名 main-model] --> B[litellm 网关 :4000<br/>smart-router hook 判题]
+    B -->|SIMPLE| C[快速层 :8103<br/>GTX 1060 + Qwen3-1.7B<br/>llama.cpp ngram-mod]
+    B -->|HARD| D[主力层<br/>大模型机 RTX 3060]
+    C -.->|难题特征词/长上下文<br/>强制回主力| D
+```
+
+**路由优先级栈**（hook 内，先命中先生效）：
+
+```
+空输入 → 长上下文锁定(>4000字) → 超400字早退 → 难题特征词 → 会话粘性(30min) → 1.7B 判题(55-70ms)
+```
+
+设计哲学：**保守宁左勿右**。判题拿不准一律走主力层——误判 hard 只慢 2 秒但答案更好；
+误判 fast 是答案质量事故。hook 任何异常兜底放行主力层，分流层故障不影响主链路。
+
+## 🚀 快速开始
+
+前提：一台跑大模型的机器（主力层）+ 一张任意支持 CUDA 的卡（哪怕是 1060 这种老卡）。
+
+### 1. 快速层（小模型机）
+
+```bash
+# 下载 Qwen3-1.7B-Q4_K_M.gguf 到 edge-mind/models/
+# 编译 llama.cpp CUDA 版（或直接用预编译二进制）
+bash edge-mind/watchdog_l1.sh   # 自动拉起容器，带 ngram-mod 投机解码
+```
+
+### 2. 分流网关（任一台机器）
+
+```bash
+cd gateway
+cp .env.example .env   # 填两个地址和你的 master key
+docker compose up -d
+```
+
+### 3. 验证分流
+
+```bash
+curl http://网关:4000/v1/chat/completions \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -d '{"model":"main-model","messages":[{"role":"user","content":"3.7公斤等于多少克？"}]}'
+# 看容器日志: docker logs smart-router-gw | grep smart-router
+# 出现 [smart-router] FAST → 分流成功
+```
+
+📖 详细部署步骤见 [docs/TUTORIAL.md](docs/TUTORIAL.md)，避坑指南见 [docs/PITFALLS.md](docs/PITFALLS.md)。
+
+## 📁 仓库结构
+
+```
+├── gateway/            # litellm 分流网关
+│   ├── hooks/router_hook.py    # 核心: 判题+粘性+长上下文保护 (生产验证版)
+│   ├── config.yaml             # 网关配置模板
+│   └── docker-compose.yml
+├── edge-mind/          # 快速层 (小模型)
+│   └── watchdog_l1.sh          # 看门狗: 断电自愈自动拉起
+├── bench/              # 压测脚本 (复现本文数据)
+│   ├── bench_json_l1.py        # ngram-mod 投机解码压测
+│   └── bench_hook_analyze.py   # 分流延迟分段计时
+└── docs/               # 教程 + 踩坑清单
+```
+
+## 🎯 为什么这么做
+
+大模型慢的真相：**agent 场景 77% 的时间花在 prefill**（社区 3 万请求实证），
+decode 优化（投机解码等）只解决一半问题。所以这个方案同时打三张牌：
+
+1. **分流**——简单请求根本不该劳驾大模型（省 40× 首字延迟）
+2. **投机解码**——decode 侧白嫖 +48%（零模型成本，n-gram 草稿）
+3. **会话粘性**——路由横跳会打失效两端 KV 缓存，锁死同会话路由
+
+## ⚠️ 已知限制
+
+- 判题模型是小模型（1.7B），复杂指令的判题准确率有限 → 保守策略兜底，误判无害
+- 粘住 hard 的会话 30 分钟内简单题也走主力层（已知代价，可接受）
+- 前缀缓存命中率是第一杠杆（93.9%），比任何 decode 优化收益都大
+
+## 📜 License
+
+[MIT](LICENSE) — 随便用，有用的话回来说一声就很高兴。
+
+---
+*配套视频见视频号「吃灰显卡打工记」，欢迎交流踩坑经验。*
