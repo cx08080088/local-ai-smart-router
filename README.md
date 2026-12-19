@@ -100,18 +100,22 @@ decode 优化（投机解码等）只解决一半问题。所以这个方案同�
 
 ## 🎬 系列导航
 
-**本仓库是系列第一集**（分流层）。持续更新中：
-
-| 集数 | 内容 | 链接 |
+| 集 | 主题 | 仓库 |
 |---|---|---|
-| 第一集（本仓库） | 双模型智能分流：老 1060 当前台，简单题快 3.6 倍 | ⭐ 你在这 |
-| 第二集 | 主力机调优实录：4.5 万条生产请求拆出 77% prefill 真相，35→71 tok/s | [local-llm-tuning](https://github.com/cx08080088/local-llm-tuning) |
-| 第三集 | ComfyUI 出图不炸显存：8G 卡量化档/配对铁律/页面提速 20s→3.47s | [local-comfyui-pack](https://github.com/cx08080088/local-comfyui-pack) |
-| 第四集 | 自建聊天 APP：你的聊天记录只属于你（Node + Socket.IO 实时 IM） | [freechat-selfhosted](https://github.com/cx08080088/freechat-selfhosted) |
-| 下一集 | 给老婆做的减脂 APP · 一套代码跑 5 端 | 敬请关注 |
+| **EP1** | **老显卡给大模型当前台（分流提速 3.6×）（本仓库）** | 本仓库 |
+| EP2 | 主力机调优实录（35→71 tok/s） | [local-llm-tuning](https://github.com/cx08080088/local-llm-tuning) |
+| EP3 | ComfyUI 出图不炸显存（8G 卡） | [local-comfyui-pack](https://github.com/cx08080088/local-comfyui-pack) |
+| EP4 | 自建聊天 APP | [freechat-selfhosted](https://github.com/cx08080088/freechat-selfhosted) |
+| EP5 | 给老婆做的减脂 APP · 一套代码跑 5 端 | [chili-fatloss-app](https://github.com/cx08080088/chili-fatloss-app) |
+| EP6 | 自托管文件盘，替代网盘 | [self-hosted-file-manager](https://github.com/cx08080088/self-hosted-file-manager) |
+| EP7 | 律所数字化 · 线索到立案全流程 | [legal-assistant-stack](https://github.com/cx08080088/legal-assistant-stack) |
+| EP8 | 闲鱼运营 · 自己当老板 | [xianyu-ops-lab](https://github.com/cx08080088/xianyu-ops-lab) |
+| EP9 | 自己搭建私域直播平台 | [private-live-stack](https://github.com/cx08080088/private-live-stack) |
+| EP10 | 灵貂网络 · 赋能企业 | [lynferret-enterprise](https://github.com/cx08080088/lynferret-enterprise) |
 
 > 第二集里有本方案的"另一半"：分流解决的是"谁来回"，第二集解决"跑得快"——
 > 简单题快 3.6 倍只是开始，主力机不调优，难题照样拖垮全链路。
+
 
 ## 📜 License
 
