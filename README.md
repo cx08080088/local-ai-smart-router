@@ -106,8 +106,9 @@ decode 优化（投机解码等）只解决一半问题。所以这个方案同�
 |---|---|---|
 | 第一集（本仓库） | 双模型智能分流：老 1060 当前台，简单题快 3.6 倍 | ⭐ 你在这 |
 | 第二集 | 主力机调优实录：4.5 万条生产请求拆出 77% prefill 真相，35→71 tok/s | [local-llm-tuning](https://github.com/cx08080088/local-llm-tuning) |
-| **第三集** | **ComfyUI 出图不炸显存：8G 卡量化档/配对铁律/页面提速 20s→3.47s** | [local-comfyui-pack](https://github.com/cx08080088/local-comfyui-pack) |
-| 下一集 | 自建文件盘，告别网盘 | 敬请关注 |
+| 第三集 | ComfyUI 出图不炸显存：8G 卡量化档/配对铁律/页面提速 20s→3.47s | [local-comfyui-pack](https://github.com/cx08080088/local-comfyui-pack) |
+| 第四集 | 自建聊天 APP：你的聊天记录只属于你（Node + Socket.IO 实时 IM） | [freechat-selfhosted](https://github.com/cx08080088/freechat-selfhosted) |
+| 下一集 | 给老婆做的减脂 APP · 一套代码跑 5 端 | 敬请关注 |
 
 > 第二集里有本方案的"另一半"：分流解决的是"谁来回"，第二集解决"跑得快"——
 > 简单题快 3.6 倍只是开始，主力机不调优，难题照样拖垮全链路。
