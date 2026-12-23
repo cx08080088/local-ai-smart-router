@@ -10,6 +10,12 @@ services:
       BIG_MODEL_API_BASE: ${BIG_MODEL_API_BASE:?set in .env}
       BIG_MODEL_API_KEY: ${BIG_MODEL_API_KEY:-placeholder-not-used}
       FAST_MODEL_API_BASE: ${FAST_MODEL_API_BASE:?set in .env}
+      # 可选云端兜底 (默认关闭; 开启前在 .env 设 CLOUD_FALLBACK=1 并填下面两项)
+      CLOUD_API_BASE: ${CLOUD_API_BASE:-}
+      CLOUD_API_KEY: ${CLOUD_API_KEY:-}
+      CLOUD_FALLBACK: ${CLOUD_FALLBACK:-0}
+      BIG_MODEL_HEALTH_URL: ${BIG_MODEL_HEALTH_URL:-http://192.168.1.100:8080/v1/models}
+      TRIM_CHARS: ${TRIM_CHARS:-240000}
       # hook 分流模块的 import 路径
       PYTHONPATH: /app/hooks
     volumes:

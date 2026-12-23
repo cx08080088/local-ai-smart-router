@@ -21,6 +21,15 @@ model_list:
       model: openai/qwen3-1.7b
       api_base: os.environ/FAST_MODEL_API_BASE
       api_key: placeholder-not-used
+  # 可选云端兜底 (默认关闭, 需设 CLOUD_FALLBACK=1 才会被 hook 选中)
+  # 换成任意 OpenAI 兼容云端模型; ⚠️ 开启前确认数据出境合规
+  - model_name: cloud-model
+    litellm_params:
+      model: openai/poolside/laguna-xs-2.1
+      api_base: os.environ/CLOUD_API_BASE
+      api_key: os.environ/CLOUD_API_KEY
+      timeout: 120
+      drop_params: True
 
 litellm_settings:
   num_retries: 2

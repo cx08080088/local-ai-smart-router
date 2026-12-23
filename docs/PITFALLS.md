@@ -86,6 +86,32 @@
 - RAM cache 加大预算会挤压 expert/page cache，命中率高（>90%）时不动最优。
 - 出现 SSD spill 激增再考虑加预算，并盯内存水位。
 
+## 六、长会话与云端兜底
+
+### 17. LiteLLM `fallbacks` 兜不了"慢"
+- **症状**：配了 `router_settings.fallbacks` + `timeout: 600`，主力层冷 prefill 400 秒仍不切云端，
+  客户端 300 秒先断，fallback 一次没触发。
+- **根因**：`fallbacks` 只在请求**失败**（超时/5xx/断连）时切换；网关 600s 比客户端 300s 长，
+  网关眼里请求一直"正常进行中"。
+- **解法**：在 `async_pre_call_hook` 里按 prompt 长度主动改写 `data["model"]`；
+  调小网关 timeout 会误杀 260s 本可成功的 100k 请求，不推荐。
+
+### 18. 裁剪必须确定性，否则越裁越慢
+- **症状**：加了历史裁剪后 prompt cache 命中率暴跌。
+- **根因**：裁剪结果随消息条数/时间波动，每轮前缀都变，缓存全失效。
+- **解法**：固定阈值 + 固定保留条数 + 固定首尾长度，同样输入必得同样输出；
+  只改 `content`，绝不改消息条数、角色、`tool_call_id` 配对。
+
+### 19. 多模态历史里的旧图片块会偷偷膨胀
+- **症状**：文本裁剪后请求仍超长，图片块原样留在旧消息里。
+- **解法**：裁剪时只保留最近 1 轮的图片块，更早的替换为 `[ctx-trim: image omitted]` 文本占位。
+
+### 20. compose 改了 `env_file` / `environment` 后 `docker restart` 不生效
+- **症状**：加了 `env_file: .env`，`docker exec ... env` 里却看不到新变量。
+- **根因**：`docker restart` 复用旧容器配置，不会重新读 compose。
+- **解法**：`docker compose up -d --force-recreate`；密钥放 `.env`（600）并用
+  `api_key: os.environ/VAR`，不要写进 `config.yaml` 明文。
+
 ---
 
 *持续更新。踩了新坑欢迎提 issue/PR。*

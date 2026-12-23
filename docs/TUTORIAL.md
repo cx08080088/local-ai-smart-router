@@ -155,3 +155,46 @@ r = client.chat.completions.create(model="main-model",
 - [ ] master_key 换掉了默认值
 - [ ] watchdog 脚本挂了自启（或 systemd 纳管）
 - [ ] 网关日志在滚动收集（`[smart-router]` 标记可统计分流比例）
+- [ ] 长会话裁剪已生效（超 `TRIM_CHARS` 请求日志出现 `[ctx-trim]`）
+- [ ] 云端兜底按需开启（默认关；开启前确认数据出境合规）
+
+## 7. 长会话保护与可选云端兜底
+
+### 7.1 为什么需要
+
+主力层冷 prefill 实测约 386 tok/s：100k token ≈ 260 秒，150k ≈ 390 秒。
+客户端常在 300 秒左右先断开，此时网关侧仍在正常排队，不会判定失败。
+Agent 每轮把完整工具输出回灌 messages，prompt 单调膨胀，同一会话会连续多轮全量重算。
+
+### 7.2 两层保护（hook 内置）
+
+| 层 | 触发条件 | 动作 |
+|---|---|---|
+| 确定性裁剪 | 任意请求 > `TRIM_CHARS`（默认 240,000 字符） | system + 最近 6 条完整保留，更早消息首尾各 800 字；单条上限 12,000；只改 content，不改消息条数/角色/tool_call 配对 |
+| 云端兜底（可选） | 原始 prompt > `TRIM_CHARS` **或** 主力层探活失败 | 整段切 `cloud-model`，**不裁剪**；10s 探活 TTL，401 视为存活 |
+
+两者互斥：命中云端兜底时跳过裁剪和 `max_tokens` 抬升。
+
+### 7.3 开启云端兜底
+
+```bash
+cd gateway
+# 1. config.yaml 的 cloud-model 改成你的云端模型（任意 OpenAI 兼容 API）
+# 2. .env 追加：
+#    CLOUD_API_BASE=https://your-provider.example/v1
+#    CLOUD_API_KEY=sk-...
+#    CLOUD_FALLBACK=1
+#    BIG_MODEL_HEALTH_URL=http://192.168.1.100:8080/v1/models
+docker compose up -d
+```
+
+验证：
+
+```bash
+docker logs smart-router-gw | grep -E 'cloud-fallback|ctx-trim'
+# 超长请求应出现 [cloud-fallback] LONG-CTX | N chars -> cloud-model
+# 短请求应出现 [smart-router] FAST / HARD，不应触发云端
+```
+
+> ⚠️ 开启即意味着超长会话完整内容（含本地路径、代码、工具输出）发往公网 API。
+> 不确定合规范围就保持 `CLOUD_FALLBACK=0`，只享受本地裁剪。

@@ -4,9 +4,11 @@
 挂在 litellm 网关(4000)内, 客户端无感: 统一用一个模型名, 网关自动选路。
   简单题 → 快速层(本地小模型, 如 GTX 1060 上的 Qwen3-1.7B)
   难题   → 主力层(大模型机)
+  超长/主力层故障 → 可选云端兜底(默认关闭, 需显式开启且注意数据出境)
 
 路由优先级栈(先命中先生效):
-  空输入 → 长上下文锁定 → 超400字早退 → 难题特征词 → 会话粘性 → 1.7B 判题
+  云端兜底(可选) → 上下文裁剪(兜底) → 空输入 → 长上下文锁定 → 超400字早退
+  → 难题特征词 → 会话粘性 → 1.7B 判题
 保守策略: 任何异常/超时/拿不准 → 原样放行主力层, 分流层故障不影响主链路。
 
 实测(生产): 判题调用 55-70ms; FAST 题端到端 0.47-0.86s ≈ 直连+0.1s。
@@ -14,6 +16,8 @@
 import hashlib
 import os
 import time
+import urllib.error
+import urllib.request
 
 import httpx
 from litellm.integrations.custom_logger import CustomLogger
@@ -49,6 +53,7 @@ VERDICT_SYS = (
 # 简单题答案通常 <100 token, cap 128 无损截断 markdown 修饰, 最多省 ~1s。
 FAST_MAX_TOKENS_CAP = 128
 FAST_MODEL_NAME = os.environ.get("FAST_MODEL_NAME", "qwen3-1.7b")
+HARD_MIN_MAX_TOKENS = 1024     # 思考型模型: max_tokens 过小会被思考吃光, 返回空正文
 _JUDGE_CLIENT = httpx.AsyncClient(timeout=JUDGE_TIMEOUT)  # 模块级复用, 免每次建连
 
 # ---- 会话粘性: 同会话锁死路由, 防横跳打失效两端 KV 缓存 ----
@@ -86,13 +91,166 @@ def _cap_max_tokens(data):
         data["max_tokens"] = min(int(mt), FAST_MAX_TOKENS_CAP)
 
 
+def _floor_max_tokens(data):
+    """走主力层的请求保护: max_tokens 低于下限则抬升, 防思考吃光预算导致空正文"""
+    mt = data.get("max_tokens")
+    if mt is None:
+        return
+    try:
+        mt = int(mt)
+    except (TypeError, ValueError):
+        return
+    if mt < HARD_MIN_MAX_TOKENS:
+        data["max_tokens"] = HARD_MIN_MAX_TOKENS
+        print("[smart-router] HARD max_tokens", mt, "->", HARD_MIN_MAX_TOKENS, flush=True)
+
+
+# ---- 网关侧确定性历史裁剪: 防 agent 长会话冷 prefill 撞客户端超时 ----
+# 实测(3060 12G): 冷 prefill 约 386 tok/s → 100k token 约 260s, 客户端约 300s 超时。
+# 超 240k 字符 (~96-120k token) 时裁剪旧消息, 保持消息条数/角色/tool_call 配对不变。
+TRIM_CHARS = int(os.environ.get("TRIM_CHARS", "240000"))
+TRIM_KEEP_RECENT = 6       # 最近 6 条消息完整保留 (约 2 轮)
+TRIM_HEAD_TAIL = 800       # 旧消息首尾各保留 800 字符
+TRIM_MAX_ITEM = 12000      # 单条消息内容硬上限 (含 system 与最近消息)
+
+
+def _content_chars(msg):
+    """估算单条消息内容字符数, 兼容 str 与多模态 list"""
+    c = msg.get("content")
+    if isinstance(c, str):
+        return len(c)
+    if isinstance(c, list):
+        n = 0
+        for p in c:
+            if isinstance(p, dict):
+                v = p.get("text")
+                if isinstance(v, str):
+                    n += len(v)
+                if p.get("type") == "image_url":
+                    n += 6000
+        return n
+    return 0
+
+
+def _clip_str(s, limit):
+    if len(s) <= limit:
+        return s
+    head = limit // 2
+    tail = limit - head
+    return s[:head] + "\n...[ctx-trim]...\n" + s[-tail:]
+
+
+def _clip_content(c, limit, allow_image=False):
+    """确定性裁剪 content, 保持原类型与结构; 仅最近 1 轮保留图片块"""
+    if isinstance(c, str):
+        return _clip_str(c, limit)
+    if isinstance(c, list):
+        out = []
+        for p in c:
+            if not isinstance(p, dict):
+                out.append(p)
+                continue
+            if isinstance(p.get("text"), str):
+                q = dict(p)
+                q["text"] = _clip_str(p["text"], limit)
+                out.append(q)
+            elif p.get("type") == "image_url" and not allow_image:
+                out.append({"type": "text", "text": "[ctx-trim: image omitted]"})
+            else:
+                out.append(p)
+        return out
+    return c
+
+
+def _trim_context(data):
+    """超阈值时确定性裁剪历史消息内容; 不改消息条数/角色/tool_calls/tool_call_id"""
+    msgs = data.get("messages")
+    if not isinstance(msgs, list) or len(msgs) <= TRIM_KEEP_RECENT:
+        return
+    total = sum(_content_chars(m) for m in msgs if isinstance(m, dict))
+    if total <= TRIM_CHARS:
+        return
+    n = len(msgs)
+    recent = n - TRIM_KEEP_RECENT
+    new_msgs = []
+    for i, m in enumerate(msgs):
+        if not isinstance(m, dict):
+            new_msgs.append(m)
+            continue
+        lim = TRIM_MAX_ITEM if (m.get("role") == "system" or i >= recent) else TRIM_HEAD_TAIL * 2
+        if _content_chars(m) <= lim:
+            new_msgs.append(m)
+            continue
+        q = dict(m)
+        q["content"] = _clip_content(q.get("content"), lim, allow_image=(i >= n - 2))
+        new_msgs.append(q)
+    after = sum(_content_chars(m) for m in new_msgs if isinstance(m, dict))
+    data["messages"] = new_msgs
+    print("[ctx-trim] %d->%d chars | msgs=%d | recent=%d" % (total, after, n, TRIM_KEEP_RECENT), flush=True)
+
+
+# ---- 云端兜底 (任意 OpenAI 兼容云端 API, 默认关闭) ----
+# 触发条件仅两类: ①原始 prompt >TRIM_CHARS (本地冷 prefill 必撞客户端超时)
+#                 ②主力层探活失败 (服务故障)
+# 命中时不裁剪、整段切云端, 保住完整上下文与 tools 结构。
+# ⚠️ 开启前请确认数据出境合规: 超长请求会携带完整会话内容发往公网 API。
+CLOUD_MODEL = "cloud-model"
+CLOUD_FALLBACK = os.environ.get("CLOUD_FALLBACK", "0") == "1"
+CLOUD_HEALTH_URL = os.environ.get("BIG_MODEL_HEALTH_URL", "http://192.168.1.100:8080/v1/models")
+CLOUD_HEALTH_TTL = 10.0        # 探活缓存, 避免每请求打主力层
+CLOUD_HEALTH_TIMEOUT = 2.0
+_local_down_until = 0.0
+_local_check_at = 0.0
+
+
+def _local_up():
+    """主力层探活: 401 视为存活 (仅需 key), 连接失败/超时判定故障"""
+    global _local_down_until, _local_check_at
+    now = time.time()
+    if now < _local_down_until:
+        return False
+    if now - _local_check_at < CLOUD_HEALTH_TTL:
+        return True
+    _local_check_at = now
+    try:
+        with urllib.request.urlopen(CLOUD_HEALTH_URL, timeout=CLOUD_HEALTH_TIMEOUT) as r:
+            return r.status < 500
+    except urllib.error.HTTPError as e:
+        return e.code == 401
+    except Exception:
+        _local_down_until = now + CLOUD_HEALTH_TTL
+        return False
+
+
+def _maybe_cloud(data):
+    """超长或主力层故障时切云端; 命中返回 True (跳过本地裁剪与 max_tokens 抬升)"""
+    if not CLOUD_FALLBACK or data.get("model") not in ROUTABLE:
+        return False
+    msgs = data.get("messages") or []
+    chars = sum(_content_chars(m) for m in msgs if isinstance(m, dict))
+    reason = None
+    if chars > TRIM_CHARS:
+        reason = "LONG-CTX"
+    elif not _local_up():
+        reason = "MAIN-DOWN"
+    if not reason:
+        return False
+    data["model"] = CLOUD_MODEL
+    print("[cloud-fallback] %s | %d chars -> %s" % (reason, chars, CLOUD_MODEL), flush=True)
+    return True
+
+
 class SmartRouterHandler(CustomLogger):
     async def async_pre_call_hook(self, user_api_key_dict, cache, data, call_type):
         try:
+            if _maybe_cloud(data):
+                return data
+            _trim_context(data)              # 其余请求本地兜底裁剪, 异常由外层原样放行
             if data.get("model") not in ROUTABLE:
                 return data
             if data.get("tools") or data.get("tool_choice"):
-                return data                      # 工具调用一律走主力层
+                _floor_max_tokens(data)          # 工具调用一律走主力层
+                return data
             msgs = data.get("messages") or []
             user_text = ""
             for m in reversed(msgs):
@@ -102,6 +260,7 @@ class SmartRouterHandler(CustomLogger):
                         user_text = c
                     break
             if not user_text:
+                _floor_max_tokens(data)
                 return data
             key = _session_key(data)
             # 长上下文强制主力层并锁定 (agent 多轮对话越滚越长, 小模型 prefill 扛不住)
@@ -109,14 +268,17 @@ class SmartRouterHandler(CustomLogger):
             ctx_chars = sum(len(m.get("content")) for m in msgs if isinstance(m.get("content"), str))
             if ctx_chars > LONG_CTX_CHARS:
                 _sticky_set(key, "hard")
+                _floor_max_tokens(data)
                 print("[smart-router] LONG-CTX |", ctx_chars, "chars |", user_text[:36], flush=True)
                 return data
             if len(user_text) > MAX_CHARS:
+                _floor_max_tokens(data)
                 return data
             # 难题特征词优先于粘性: 粘住 fast 的会话里出硬题也必须回主力层 (宁左勿右)
             low = user_text.lower()
             if any(h in low for h in HARD_HINTS):
                 _sticky_set(key, "hard")
+                _floor_max_tokens(data)
                 print("[smart-router] HARD-hint |", user_text[:36], flush=True)
                 return data
             prev = _sticky_get(key)
@@ -126,6 +288,7 @@ class SmartRouterHandler(CustomLogger):
                 print("[smart-router] STICKY-FAST |", user_text[:36], flush=True)
                 return data
             if prev == "hard":  # 会话已定路主力层: 不再判题, 保住主力层缓存
+                _floor_max_tokens(data)
                 print("[smart-router] STICKY-HARD |", user_text[:36], flush=True)
                 return data
             r = await _JUDGE_CLIENT.post(FAST_URL, json={
@@ -148,6 +311,7 @@ class SmartRouterHandler(CustomLogger):
                 print("[smart-router] FAST |", user_text[:36], flush=True)
             else:
                 _sticky_set(key, "hard")
+                _floor_max_tokens(data)
                 print("[smart-router] HARD |", user_text[:36], "|", txt[:20], flush=True)
         except Exception as e:
             print("[smart-router] fallback(ex:", str(e)[:60], ")", flush=True)
