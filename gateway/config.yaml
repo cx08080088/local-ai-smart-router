@@ -30,6 +30,15 @@ model_list:
       api_key: os.environ/CLOUD_API_KEY
       timeout: 120
       drop_params: True
+  # 二级兜底: cloud-model 失败/429/额度耗尽时由 LiteLLM 自动 fallback 到此模型
+  # 默认使用 OpenRouter 免费层 (50 次/天, 需填 OPENROUTER_API_KEY); 可换成任意 OpenAI 兼容模型
+  - model_name: cloud-free-model
+    litellm_params:
+      model: openai/nvidia/nemotron-3-ultra-550b-a55b:free
+      api_base: https://openrouter.ai/api/v1
+      api_key: os.environ/OPENROUTER_API_KEY
+      timeout: 120
+      drop_params: True
 
 litellm_settings:
   num_retries: 2
@@ -39,3 +48,8 @@ litellm_settings:
 
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
+
+# 一级云端失败 / 429 / 免费额度耗尽 → 自动切二级免费兜底
+router_settings:
+  fallbacks:
+    - cloud-model: [cloud-free-model]

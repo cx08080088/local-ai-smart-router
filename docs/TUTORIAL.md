@@ -198,3 +198,28 @@ docker logs smart-router-gw | grep -E 'cloud-fallback|ctx-trim'
 
 > ⚠️ 开启即意味着超长会话完整内容（含本地路径、代码、工具输出）发往公网 API。
 > 不确定合规范围就保持 `CLOUD_FALLBACK=0`，只享受本地裁剪。
+
+### 7.4 二级兜底：云端免费额度用完自动切备胎
+
+`config.yaml` 已预置 `cloud-free-model` 与 `router_settings.fallbacks`：
+当 `cloud-model` 失败、429 或免费额度耗尽时，LiteLLM 在 `num_retries` 用尽后自动切到
+`cloud-free-model`（默认 OpenRouter 免费层 `nvidia/nemotron-3-ultra-550b-a55b:free`）。
+
+```bash
+# .env 追加（不填则备用模型不可用，不影响主链路）
+OPENROUTER_API_KEY=sk-or-v1-...
+docker compose up -d --force-recreate
+```
+
+验证（响应头出现 `x-litellm-attempted-fallbacks: 1` 即生效）：
+
+```bash
+curl -i http://网关:4000/v1/chat/completions \
+  -H "Authorization: Bearer $LITELLM_MASTER_KEY" \
+  -H "Content-Type: application/json" \
+  -d '{"model":"cloud-model","messages":[{"role":"user","content":"1+1等于几？"}]}'
+```
+
+实测（2026-12-23）：该免费模型短请求 1.9s、tools 调用 2.0s、30k 字符长上下文 9.6s。
+注意免费层限制：OpenRouter 未充值账号 50 次/天，且 `data_policy.free_model_training_disabled`
+默认 `false`（可能被用于训练）；生产里只把它当最后一道保险。

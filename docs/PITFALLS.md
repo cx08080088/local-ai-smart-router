@@ -112,6 +112,14 @@
 - **解法**：`docker compose up -d --force-recreate`；密钥放 `.env`（600）并用
   `api_key: os.environ/VAR`，不要写进 `config.yaml` 明文。
 
+### 21. 免费云端兜底不是无限量，别当主力用
+- **症状**：主云端免费额度用尽后切到 OpenRouter 免费层，跑几十次就 429。
+- **根因**：OpenRouter 未充值账号 `:free` 模型合计 **50 次/天**（20 RPM），
+  且 `/api/v1/key` 的日预算可能只有 $0.0001；免费模型 provider 还可能用 prompt 训练。
+- **解法**：二级兜底只做最后保险；长期稳定需求用付费 provider 或本地主力层。
+  选模型时实测：推理型模型（如 `liquid/lfm-3-1.7b:free`）默认强制 reasoning 且无法关闭，
+  `max_tokens` 小于 ~512 会返回空正文；`nvidia/nemotron-3-ultra-550b-a55b:free` 128 即可直出且支持 tools。
+
 ---
 
 *持续更新。踩了新坑欢迎提 issue/PR。*

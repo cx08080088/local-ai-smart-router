@@ -110,10 +110,17 @@ hook 里加了两层保护（客户端无感）：
 开启方式见 `gateway/.env.example`：填 `CLOUD_API_BASE` / `CLOUD_API_KEY` 并设 `CLOUD_FALLBACK=1`。
 生产实测：279k 字符超长请求从本地 400+ 秒压到 **7.3 秒**（云端），短请求仍 100% 留本地。
 
+**二级兜底（防免费额度耗尽）**：`router_settings.fallbacks` 把 `cloud-model` 的失败/429 自动切到
+`cloud-free-model`（默认 OpenRouter 免费层 `nvidia/nemotron-3-ultra-550b-a55b:free`，1M 上下文、支持 tools）。
+实测短请求 **1.9s**、工具调用 **2.0s**、30k 字符长上下文 **9.6s**；模拟上游失败时
+`x-litellm-attempted-fallbacks: 1` 自动切换成功。填 `OPENROUTER_API_KEY` 即启用，不改 hook。
+
 > ⚠️ **数据出境**：云端兜底会把完整会话内容发往公网 API，含本地路径、代码和工具输出。
 > 务必先确认合规范围；不确定就保持 `CLOUD_FALLBACK=0`。
 > 另外注意：LiteLLM 原生 `fallbacks` 只在**请求失败**时切换，兜不了"本地太慢"——
 > 客户端先于网关断开时它一次都不会触发，所以慢请求必须由 hook 主动分流。
+> 免费层还有硬上限（OpenRouter 未充值 50 次/天、且可能允许 provider 用 prompt 训练），
+> 只当"最后一道保险"，不能当主力替身。
 
 ## ⚠️ 已知限制
 
