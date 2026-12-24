@@ -49,7 +49,8 @@ litellm_settings:
 general_settings:
   master_key: os.environ/LITELLM_MASTER_KEY
 
-# 一级云端失败 / 429 / 免费额度耗尽 → 自动切二级免费兜底
+# 主力层直连失败 → 切云端; 一级云端失败 / 429 / 免费额度耗尽 → 自动切二级免费兜底
 router_settings:
   fallbacks:
+    - main-model: [cloud-model]
     - cloud-model: [cloud-free-model]

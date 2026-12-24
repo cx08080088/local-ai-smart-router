@@ -120,6 +120,15 @@
   选模型时实测：推理型模型（如 `liquid/lfm-3-1.7b:free`）默认强制 reasoning 且无法关闭，
   `max_tokens` 小于 ~512 会返回空正文；`nvidia/nemotron-3-ultra-550b-a55b:free` 128 即可直出且支持 tools。
 
+### 22. 裁剪阈值和云端阈值共用同一个常量 = 裁剪成了死代码
+- **症状**：开启 `CLOUD_FALLBACK=1` 后日志里只有 `[cloud-fallback]`，从来没有 `[ctx-trim]`；
+  所有中长会话整段发往公网，出境面翻倍。
+- **根因**：`_maybe_cloud()` 在 `async_pre_call_hook` 里先执行，且和 `_trim_context()` 用同一个
+  `TRIM_CHARS`；只要超阈值就先切云端，裁剪分支永远到不了。
+- **解法**：拆成两个常量：`TRIM_LOCAL_CHARS`（默认 120,000，本地裁剪）与 `CLOUD_CHARS`（默认 190,000，切云端）。
+  阈值要按实测 chars/token 比和断连起点反推，别拍脑袋；同时加 `async_log_success_event`
+  打印 `[router-result] model=... | Xs | fallback=...`，否则复盘只能靠外层日志反推。
+
 ---
 
 *持续更新。踩了新坑欢迎提 issue/PR。*

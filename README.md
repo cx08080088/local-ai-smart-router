@@ -31,7 +31,7 @@ flowchart LR
 **路由优先级栈**（hook 内，先命中先生效）：
 
 ```
-云端兜底(可选,默认关) → 上下文裁剪(>240k字符) → 空输入 → 长上下文锁定(>4000字)
+云端兜底(可选,默认关,>190k字符) → 本地裁剪(>120k字符) → 空输入 → 长上下文锁定(>4000字)
 → 超400字早退 → 难题特征词 → 会话粘性(30min) → 1.7B 判题(55-70ms)
 ```
 
@@ -100,18 +100,21 @@ Agent 长会话才是真正的性能杀手：生产实测 3060 冷 prefill 约 *
 100k token 要 260 秒，150k 必撞客户端约 300 秒超时，且同一会话每轮全量重算。
 hook 里加了两层保护（客户端无感）：
 
-1. **确定性历史裁剪**：超过 `TRIM_CHARS`（默认 240,000 字符 ≈ 96–120k token）时，
-   保留 system + 最近 6 条完整消息，更早消息首尾各留 800 字；不改消息条数、角色和
-   `tool_call` 配对，输出确定性以免破坏 KV / prompt cache。
-2. **可选云端兜底**（默认关闭）：仅在两种条件下整段切 `cloud-model`（**不裁剪，保住完整上下文**）：
-   - 原始 prompt > `TRIM_CHARS`（本地冷 prefill 必超时）
-   - 主力层探活失败（10s TTL，返回 401 视为存活）
+1. **双阈值分流**（实测 chars/token 1.8~2.2，冷 prefill 386 tok/s，客户端约 300s 超时）：
+   - `TRIM_LOCAL_CHARS`（默认 120,000 字符 ≈ 55–67k token）～`CLOUD_CHARS`（默认 190,000 字符 ≈ 86–106k token）：
+     确定性裁剪旧消息，保留 system + 最近 6 条完整，更早消息首尾各留 800 字；
+     不改消息条数、角色和 `tool_call` 配对，输出确定性以免破坏 KV / prompt cache。
+   - 原始 prompt > `CLOUD_CHARS` 或主力层探活失败 → **可选云端兜底**（默认关闭），
+     整段切 `cloud-model`（**不裁剪，保住完整上下文**）。
+2. **三级兜底链**：`main-model` 直连失败 → `cloud-model`；`cloud-model` 失败/429/额度耗尽 → `cloud-free-model`。
+   前者由 `router_settings.fallbacks` 接管，后者同样由原生 `fallbacks` 接管；"本地太慢"则由 hook 主动分流。
 
 开启方式见 `gateway/.env.example`：填 `CLOUD_API_BASE` / `CLOUD_API_KEY` 并设 `CLOUD_FALLBACK=1`。
-生产实测：279k 字符超长请求从本地 400+ 秒压到 **7.3 秒**（云端），短请求仍 100% 留本地。
+生产实测：144k→60k 字符裁剪后本地 52.7s、189k→72k 本地 64.0s、210k 字符切云端 **10.9s**，均 200；
+短请求 100% 留本地。`[router-result]` 日志逐条记录最终模型、耗时与 fallback 次数。
 
-**二级兜底（防免费额度耗尽）**：`router_settings.fallbacks` 把 `cloud-model` 的失败/429 自动切到
-`cloud-free-model`（默认 OpenRouter 免费层 `nvidia/nemotron-3-ultra-550b-a55b:free`，1M 上下文、支持 tools）。
+**二级兜底（防免费额度耗尽）**：`cloud-free-model` 默认 OpenRouter 免费层
+`nvidia/nemotron-3-ultra-550b-a55b:free`（1M 上下文、支持 tools）。
 实测短请求 **1.9s**、工具调用 **2.0s**、30k 字符长上下文 **9.6s**；模拟上游失败时
 `x-litellm-attempted-fallbacks: 1` 自动切换成功。填 `OPENROUTER_API_KEY` 即启用，不改 hook。
 

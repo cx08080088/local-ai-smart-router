@@ -15,7 +15,8 @@ services:
       CLOUD_API_KEY: ${CLOUD_API_KEY:-}
       CLOUD_FALLBACK: ${CLOUD_FALLBACK:-0}
       BIG_MODEL_HEALTH_URL: ${BIG_MODEL_HEALTH_URL:-http://192.168.1.100:8080/v1/models}
-      TRIM_CHARS: ${TRIM_CHARS:-240000}
+      TRIM_LOCAL_CHARS: ${TRIM_LOCAL_CHARS:-120000}
+      CLOUD_CHARS: ${CLOUD_CHARS:-190000}
       # hook 分流模块的 import 路径
       PYTHONPATH: /app/hooks
     volumes:

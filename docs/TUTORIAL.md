@@ -155,8 +155,9 @@ r = client.chat.completions.create(model="main-model",
 - [ ] master_key 换掉了默认值
 - [ ] watchdog 脚本挂了自启（或 systemd 纳管）
 - [ ] 网关日志在滚动收集（`[smart-router]` 标记可统计分流比例）
-- [ ] 长会话裁剪已生效（超 `TRIM_CHARS` 请求日志出现 `[ctx-trim]`）
+- [ ] 双阈值裁剪已生效（`TRIM_LOCAL_CHARS`～`CLOUD_CHARS` 请求出现 `[ctx-trim]`，超 `CLOUD_CHARS` 出现 `[cloud-fallback]`）
 - [ ] 云端兜底按需开启（默认关；开启前确认数据出境合规）
+- [ ] `[router-result]` 日志可见最终模型/耗时/fallback
 
 ## 7. 长会话保护与可选云端兜底
 
@@ -166,14 +167,18 @@ r = client.chat.completions.create(model="main-model",
 客户端常在 300 秒左右先断开，此时网关侧仍在正常排队，不会判定失败。
 Agent 每轮把完整工具输出回灌 messages，prompt 单调膨胀，同一会话会连续多轮全量重算。
 
-### 7.2 两层保护（hook 内置）
+### 7.2 双阈值保护（hook 内置）
 
 | 层 | 触发条件 | 动作 |
 |---|---|---|
-| 确定性裁剪 | 任意请求 > `TRIM_CHARS`（默认 240,000 字符） | system + 最近 6 条完整保留，更早消息首尾各 800 字；单条上限 12,000；只改 content，不改消息条数/角色/tool_call 配对 |
-| 云端兜底（可选） | 原始 prompt > `TRIM_CHARS` **或** 主力层探活失败 | 整段切 `cloud-model`，**不裁剪**；10s 探活 TTL，401 视为存活 |
+| 原样本地 | 任意请求 ≤ `TRIM_LOCAL_CHARS`（默认 120,000 字符 ≈ 55–67k token） | 不裁剪，走主力层 |
+| 确定性裁剪 | `TRIM_LOCAL_CHARS` < 请求 ≤ `CLOUD_CHARS`（默认 190,000 字符 ≈ 86–106k token） | system + 最近 6 条完整保留，更早消息首尾各 800 字；单条上限 12,000；只改 content，不改消息条数/角色/tool_call 配对 |
+| 云端兜底（可选） | 原始 prompt > `CLOUD_CHARS` **或** 主力层探活失败 | 整段切 `cloud-model`，**不裁剪**；10s 探活 TTL，401 视为存活 |
 
 两者互斥：命中云端兜底时跳过裁剪和 `max_tokens` 抬升。
+**别把裁剪阈值和云端阈值设成同一个值**——那样开启云端兜底后裁剪永远触发不到，
+所有中长会话都会整段出公网。生产实测断连起点约 110k tokens（≈ 200–240k chars），
+所以切云端阈值取 190k chars；裁剪目标取 120k chars（≈ 143–175s prefill，留 125s+ 余量）。
 
 ### 7.3 开启云端兜底
 
@@ -199,11 +204,12 @@ docker logs smart-router-gw | grep -E 'cloud-fallback|ctx-trim'
 > ⚠️ 开启即意味着超长会话完整内容（含本地路径、代码、工具输出）发往公网 API。
 > 不确定合规范围就保持 `CLOUD_FALLBACK=0`，只享受本地裁剪。
 
-### 7.4 二级兜底：云端免费额度用完自动切备胎
+### 7.4 三级兜底：主力层失败 → 云端 → 免费备胎
 
-`config.yaml` 已预置 `cloud-free-model` 与 `router_settings.fallbacks`：
-当 `cloud-model` 失败、429 或免费额度耗尽时，LiteLLM 在 `num_retries` 用尽后自动切到
-`cloud-free-model`（默认 OpenRouter 免费层 `nvidia/nemotron-3-ultra-550b-a55b:free`）。
+`config.yaml` 已预置 `router_settings.fallbacks`：
+- `main-model` 直连失败（5xx/断连，而探活仍显示存活）→ `cloud-model`；
+- `cloud-model` 失败、429 或免费额度耗尽时，LiteLLM 在 `num_retries` 用尽后自动切到
+  `cloud-free-model`（默认 OpenRouter 免费层 `nvidia/nemotron-3-ultra-550b-a55b:free`）。
 
 ```bash
 # .env 追加（不填则备用模型不可用，不影响主链路）

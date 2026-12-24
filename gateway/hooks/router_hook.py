@@ -107,8 +107,10 @@ def _floor_max_tokens(data):
 
 # ---- 网关侧确定性历史裁剪: 防 agent 长会话冷 prefill 撞客户端超时 ----
 # 实测(3060 12G): 冷 prefill 约 386 tok/s → 100k token 约 260s, 客户端约 300s 超时。
-# 超 240k 字符 (~96-120k token) 时裁剪旧消息, 保持消息条数/角色/tool_call 配对不变。
-TRIM_CHARS = int(os.environ.get("TRIM_CHARS", "240000"))
+# 双阈值: 120k~190k chars 裁剪后留本地; >190k chars 整段切云端保完整上下文。
+# chars/token 实测 1.8~2.2, 冷 prefill 386 tok/s, 客户端约 300s 超时。
+TRIM_LOCAL_CHARS = int(os.environ.get("TRIM_LOCAL_CHARS", "120000"))
+CLOUD_CHARS = int(os.environ.get("CLOUD_CHARS", "190000"))
 TRIM_KEEP_RECENT = 6       # 最近 6 条消息完整保留 (约 2 轮)
 TRIM_HEAD_TAIL = 800       # 旧消息首尾各保留 800 字符
 TRIM_MAX_ITEM = 12000      # 单条消息内容硬上限 (含 system 与最近消息)
@@ -168,7 +170,7 @@ def _trim_context(data):
     if not isinstance(msgs, list) or len(msgs) <= TRIM_KEEP_RECENT:
         return
     total = sum(_content_chars(m) for m in msgs if isinstance(m, dict))
-    if total <= TRIM_CHARS:
+    if total <= TRIM_LOCAL_CHARS:
         return
     n = len(msgs)
     recent = n - TRIM_KEEP_RECENT
@@ -190,7 +192,7 @@ def _trim_context(data):
 
 
 # ---- 云端兜底 (任意 OpenAI 兼容云端 API, 默认关闭) ----
-# 触发条件仅两类: ①原始 prompt >TRIM_CHARS (本地冷 prefill 必撞客户端超时)
+# 触发条件仅两类: ①原始 prompt >CLOUD_CHARS (本地冷 prefill 必撞客户端超时)
 #                 ②主力层探活失败 (服务故障)
 # 命中时不裁剪、整段切云端, 保住完整上下文与 tools 结构。
 # ⚠️ 开启前请确认数据出境合规: 超长请求会携带完整会话内容发往公网 API。
@@ -229,7 +231,7 @@ def _maybe_cloud(data):
     msgs = data.get("messages") or []
     chars = sum(_content_chars(m) for m in msgs if isinstance(m, dict))
     reason = None
-    if chars > TRIM_CHARS:
+    if chars > CLOUD_CHARS:
         reason = "LONG-CTX"
     elif not _local_up():
         reason = "MAIN-DOWN"
@@ -316,6 +318,23 @@ class SmartRouterHandler(CustomLogger):
         except Exception as e:
             print("[smart-router] fallback(ex:", str(e)[:60], ")", flush=True)
         return data
+
+
+    async def async_log_success_event(self, kwargs, response_obj, start_time, end_time):
+        """记录最终模型/耗时/fallback, 供复盘对齐 (异常一律吞掉, 不影响主链路)"""
+        try:
+            elapsed = round((end_time - start_time).total_seconds(), 2)
+            model = kwargs.get("model") or getattr(response_obj, "model", "?")
+            hidden = getattr(response_obj, "_hidden_params", {}) or {}
+            hdrs = hidden.get("additional_headers", {}) or {}
+            fb = 0
+            try:
+                fb = hdrs.get("x-litellm-attempted-fallbacks") or 0
+            except Exception:
+                pass
+            print("[router-result] model=%s | %.2fs | fallback=%s" % (model, elapsed, fb), flush=True)
+        except Exception:
+            pass
 
 
 my_custom_handler = SmartRouterHandler()
